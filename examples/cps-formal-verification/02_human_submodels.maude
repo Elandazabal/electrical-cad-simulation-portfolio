@@ -1,0 +1,79 @@
+*** ============================================================================
+*** TESIS DOCTORAL WCPS - ERGOMETRIA HUMANA (OE2 <-> OE3)
+*** Modulo 02: Submodelos Humanos (Fisiologico/Motor + Cognitivo/Voluntario)
+*** Calibrado con PhysioNet ID 2_1 (Edad: 33.8, HR_rest: 63, HR_max: 186)
+*** ============================================================================
+
+fmod HUMAN-DATA is
+  protecting NAT .
+  protecting BOOL .
+
+  sorts PhysioMode CogAction HumanState .
+  ops NOMINAL STRESS-ANOMALY : -> PhysioMode [ctor] .
+  ops USER-OK USER-FATIGUE USER-ESTOP : -> CogAction [ctor] .
+
+  *** Estado Humano: < PhysioMode, HR (bpm), Acc (mg/10), CogAction, Vp_in, Tick >
+  op <_,_,_,_,_,_> : PhysioMode Nat Nat CogAction Nat Nat -> HumanState [ctor] .
+
+  ops HR-REST HR-MAX-LIMIT HR-WARN-LIMIT : -> Nat .
+  eq HR-REST       = 63 .
+  eq HR-WARN-LIMIT = 158 .
+  eq HR-MAX-LIMIT  = 177 .
+
+  op hrSteadyState : Nat -> Nat .
+  var Vp : Nat .
+  eq hrSteadyState(Vp) = HR-REST + ((8 * Vp) quo 10) .
+
+  *** Dinamica de primer orden de HR usando diferencia simetrica sd
+  op nextHR : Nat Nat -> Nat .
+  vars HR HRTarget : Nat .
+  ceq nextHR(HR, HRTarget) = HR + ((sd(HRTarget, HR) + 3) quo 4)
+    if HRTarget > HR .
+  ceq nextHR(HR, HRTarget) = sd(HR, (sd(HR, HRTarget) + 3) quo 4)
+    if HR > HRTarget .
+  eq nextHR(HR, HR) = HR .
+
+  op nextAcc : Nat -> Nat .
+  eq nextAcc(Vp) = 10 + (2 * Vp) .
+endfm
+
+mod HUMAN-SUBMODELS is
+  protecting HUMAN-DATA .
+
+  var PM : PhysioMode .
+  var CA : CogAction .
+  vars HR Acc Vp T : Nat .
+
+  *** Regla 1: Respuesta fisiologica y motora nominal ante Vp
+  crl [human-physio-nominal] :
+    < NOMINAL, HR, Acc, CA, Vp, T >
+    => < NOMINAL, nextHR(HR, hrSteadyState(Vp)), nextAcc(Vp), CA, Vp, T + 1 >
+    if T < 25 .
+
+  *** Regla 2: Anomalia fisiologica (taquicardia desproporcionada)
+  crl [human-physio-anomaly] :
+    < STRESS-ANOMALY, HR, Acc, CA, Vp, T >
+    => < STRESS-ANOMALY, HR + 12, nextAcc(Vp), CA, Vp, T + 1 >
+    if T < 25 /\ HR < 210 .
+
+  *** Regla 3: Accion cognitiva no determinista (fatiga o parada manual)
+  crl [human-cog-fatigue] :
+    < PM, HR, Acc, USER-OK, Vp, T >
+    => < PM, HR, Acc, USER-FATIGUE, Vp, T >
+    if HR >= HR-WARN-LIMIT /\ T < 25 .
+
+  crl [human-cog-estop] :
+    < PM, HR, Acc, CA, Vp, T >
+    => < PM, HR, Acc, USER-ESTOP, Vp, T >
+    if CA =/= USER-ESTOP /\ T < 25 .
+endm
+
+--- Pruebas unitarias (OE3)
+rew [15] < NOMINAL, 63, 10, USER-OK, 50, 0 > .
+
+search [1] < NOMINAL, 63, 10, USER-OK, 50, 0 >
+  =>* < NOMINAL, HR:Nat, Acc:Nat, CA:CogAction, 50, T:Nat >
+  such that HR:Nat >= HR-MAX-LIMIT .
+
+search [1] < NOMINAL, 63, 10, USER-OK, 50, 0 >
+  =>* < PM:PhysioMode, HR:Nat, Acc:Nat, USER-ESTOP, Vp:Nat, T:Nat > .

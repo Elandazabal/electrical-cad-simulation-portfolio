@@ -1,0 +1,106 @@
+*** ============================================================================
+*** TESIS DOCTORAL WCPS - ERGOMETRIA HUMANA (OE2 <-> OE3)
+*** Modulo 03: Controlador Vestible (Wearable WCPS) - 4 Interfaces Logicas
+*** ============================================================================
+
+fmod WEARABLE-DATA is
+  protecting NAT .
+  protecting BOOL .
+
+  sorts WPhase SigQuality AlertLevel WearableState .
+  ops IDLE WARMUP RAMP COOLDOWN SAFE-STOP : -> WPhase [ctor] .
+  ops GOOD-SIG BAD-SIG : -> SigQuality [ctor] .
+  ops ALERT-NONE ALERT-WARN ALERT-CRIT : -> AlertLevel [ctor] .
+
+  *** Estado: < Phase, Vsp, HR, SigQ, BadCnt, Bat%, Alert, EStop, Tick >
+  op <_,_,_,_,_,_,_,_,_> :
+    WPhase Nat Nat SigQuality Nat Nat AlertLevel Bool Nat -> WearableState [ctor] .
+
+  *** Umbrales clinicos y de sistema (PhysioNet ID 2_1 + KiCad Power_Mgmt)
+  ops HR-WARN HR-CRIT MAX-BAD-CYCLES BAT-MIN V-WARMUP V-STEP V-MAX : -> Nat .
+  eq HR-WARN        = 158 . --- 85% HRmax (Alerta HMI IF-3)
+  eq HR-CRIT        = 177 . --- 95% HRmax (Parada critica IF-2)
+  eq MAX-BAD-CYCLES = 3 .   --- Tolerancia a perdida de senal (IF-1)
+  eq BAT-MIN        = 15 .  --- Umbral critico de bateria (Power_Mgmt)
+  eq V-WARMUP       = 50 .  --- 5.0 km/h inicio PhysioNet
+  eq V-STEP         = 10 .  --- +1.0 km/h escalon
+  eq V-MAX          = 200 . --- 20.0 km/h tope
+
+  *** Predicado de condicion de peligro que exige parada inmediata (Vsp = 0)
+  op hazardDetected? : Nat Nat Nat Bool -> Bool .
+  vars HR BadCnt Bat : Nat .
+  var EStop : Bool .
+  eq hazardDetected?(HR, BadCnt, Bat, EStop) =
+    EStop or (HR >= HR-CRIT) or (BadCnt >= MAX-BAD-CYCLES) or (Bat < BAT-MIN) .
+endfm
+
+mod WEARABLE-WCPS is
+  protecting WEARABLE-DATA .
+
+  var Ph : WPhase .
+  var SQ : SigQuality .
+  var Al : AlertLevel .
+  var EStop : Bool .
+  vars Vsp HR BadCnt Bat T : Nat .
+
+  *** 1. REGLA PRIORITARIA DE INOCUIDAD (Preempcion absoluta: IF-4 / IF-1 / HR_crit)
+  crl [safety-override-stop] :
+    < Ph, Vsp, HR, SQ, BadCnt, Bat, Al, EStop, T >
+    => < SAFE-STOP, 0, HR, SQ, BadCnt, Bat, ALERT-CRIT, EStop, T + 1 >
+    if hazardDetected?(HR, BadCnt, Bat, EStop) /\ (Ph =/= SAFE-STOP or Vsp > 0) /\ T < 20 .
+
+  *** 2. ARRANQUE SEGURO DEL PROTOCOLO (IDLE -> WARMUP a 5.0 km/h)
+  crl [start-protocol-warmup] :
+    < IDLE, 0, HR, GOOD-SIG, 0, Bat, Al, false, T >
+    => < WARMUP, V-WARMUP, HR, GOOD-SIG, 0, Bat, ALERT-NONE, false, T + 1 >
+    if not hazardDetected?(HR, 0, Bat, false) /\ HR < HR-WARN /\ T < 20 .
+
+  *** 3. AVANCE DE RAMPA PHYSIONET (WARMUP/RAMP -> +1.0 km/h)
+  crl [advance-ramp-step] :
+    < Ph, Vsp, HR, GOOD-SIG, 0, Bat, Al, false, T >
+    => < RAMP, Vsp + V-STEP, HR, GOOD-SIG, 0, Bat,
+         if (HR >= HR-WARN) then ALERT-WARN else ALERT-NONE fi, false, T + 1 >
+    if (Ph == WARMUP or Ph == RAMP)
+       /\ not hazardDetected?(HR, 0, Bat, false)
+       /\ Vsp + V-STEP <= V-MAX /\ T < 20 .
+
+  *** 4. INYECCION DE EVENTOS EXTERNOS PARA VERIFICACION UNITARIA (OE3)
+  *** 4a. Llegada de parada manual por Interfaz 4 (E-Stop)
+  crl [ext-estop-trigger] :
+    < Ph, Vsp, HR, SQ, BadCnt, Bat, Al, false, T >
+    => < Ph, Vsp, HR, SQ, BadCnt, Bat, Al, true, T >
+    if Ph =/= SAFE-STOP /\ T < 20 .
+
+  *** 4b. Degradacion de calidad de sensor en Interfaz 1 (BAD-SIG)
+  crl [ext-sensor-bad] :
+    < Ph, Vsp, HR, SQ, BadCnt, Bat, Al, EStop, T >
+    => < Ph, Vsp, HR, BAD-SIG, BadCnt + 1, Bat, Al, EStop, T + 1 >
+    if Ph =/= SAFE-STOP /\ BadCnt < 5 /\ T < 20 .
+
+  *** 4c. Incremento de frecuencia cardiaca hacia zona critica
+  crl [ext-hr-surge] :
+    < Ph, Vsp, HR, SQ, BadCnt, Bat, Al, EStop, T >
+    => < Ph, Vsp, HR + 25, SQ, BadCnt, Bat, Al, EStop, T >
+    if Ph =/= SAFE-STOP /\ HR < 185 /\ T < 20 .
+endm
+
+*** ============================================================================
+*** BATERIA DE VERIFICACION UNITARIA DEL VESTIBLE (OE3)
+*** ============================================================================
+
+--- Propiedad 1 (Inocuidad): Nunca debe existir un estado en SAFE-STOP con Vsp > 0
+search [1] < IDLE, 0, 70, GOOD-SIG, 0, 90, ALERT-NONE, false, 0 >
+  =>* < SAFE-STOP, Vsp:Nat, HR:Nat, SQ:SigQuality, BadCnt:Nat, Bat:Nat, Al:AlertLevel, EStop:Bool, T:Nat >
+  such that Vsp:Nat > 0 .
+
+--- Propiedad 2 (Preempcion de E-Stop): Si el usuario activa E-Stop en RAMP,
+--- en exactamente 1 paso de control la consigna Vsp cae a 0
+search [1] < RAMP, 80, 120, GOOD-SIG, 0, 85, ALERT-NONE, true, 5 >
+  =>1 < Ph':WPhase, Vsp':Nat, HR':Nat, SQ':SigQuality, BadCnt':Nat, Bat':Nat, Al':AlertLevel, true, 6 >
+  such that Vsp':Nat > 0 .
+
+--- Propiedad 3 (Fallo de Sensor IF-1): Tras 3 ciclos con BAD-SIG, Vsp debe ser 0
+search [1] < RAMP, 70, 110, BAD-SIG, 3, 85, ALERT-NONE, false, 4 >
+  =>1 < Ph':WPhase, Vsp':Nat, HR':Nat, BAD-SIG, 3, 85, Al':AlertLevel, false, 5 >
+  such that Vsp':Nat > 0 .
+q

@@ -1,0 +1,21 @@
+* Testbench independiente de verificacion
+.include filter.cir
+
+VSRC IN_IDEAL 0 DC 1.65 AC 1
+RS   IN_IDEAL VIN 1k
+RL   VOUT 0 100k
+
+.control
+set filetype=ascii
+set wr_vecnames
+set wr_singlescale
+
+ac dec 100 1 100k
+wrdata ac_results.txt vdb(vout)
+
+noise v(vout) VSRC dec 100 10 100k
+setplot noise1
+wrdata noise_results.txt onoise_spectrum
+quit
+.endc
+.end

@@ -1,0 +1,72 @@
+*** ============================================================================
+*** TESIS DOCTORAL WCPS - ERGOMETRIA HUMANA (OE2 <-> OE3)
+*** Modulo 01: Planta Ergometrica (ErgometricPlant) y Verificacion Unitaria
+*** ============================================================================
+
+fmod PLANT-DATA is
+  protecting NAT .
+  protecting BOOL .
+
+  sorts PlantMode PlantState .
+  ops NORMAL FAULT-STUCK FAULT-OVERRUN : -> PlantMode [ctor] .
+
+  *** Estado: < Mode, V_real (Vp), V_target (Vsp), Tick >
+  op <_,_,_,_> : PlantMode Nat Nat Nat -> PlantState [ctor] .
+
+  ops V-MAX DELTA-ACCEL DELTA-DECEL : -> Nat .
+  eq V-MAX       = 200 . --- 20.0 km/h
+  eq DELTA-ACCEL = 5 .   --- Max +0.5 km/h por segundo
+  eq DELTA-DECEL = 10 .  --- Max -1.0 km/h por segundo
+
+  op stepVelocity : Nat Nat -> Nat .
+  vars Vp Vsp : Nat .
+
+  ceq stepVelocity(Vp, Vsp) = Vp + DELTA-ACCEL
+    if Vsp > Vp /\ sd(Vsp, Vp) > DELTA-ACCEL .
+  ceq stepVelocity(Vp, Vsp) = Vsp
+    if Vsp >= Vp /\ sd(Vsp, Vp) <= DELTA-ACCEL .
+  ceq stepVelocity(Vp, Vsp) = sd(Vp, DELTA-DECEL)
+    if Vp > Vsp /\ sd(Vp, Vsp) > DELTA-DECEL .
+  ceq stepVelocity(Vp, Vsp) = Vsp
+    if Vp > Vsp /\ sd(Vp, Vsp) <= DELTA-DECEL .
+endfm
+
+mod PLANT-ERGO is
+  protecting PLANT-DATA .
+
+  vars Vp Vp' Vsp T : Nat .
+
+  *** Regla 1: Evolucion fisica nominal de 1 Hz hacia Vsp
+  crl [plant-tick-normal] :
+    < NORMAL, Vp, Vsp, T >
+    => < NORMAL, stepVelocity(Vp, Vsp), Vsp, T + 1 >
+    if T < 30 .
+
+  *** Regla 2: Escalon de protocolo PhysioNet (+1.0 km/h)
+  crl [step-up-protocol] :
+    < NORMAL, Vp, Vsp, T >
+    => < NORMAL, Vp, Vsp + 10, T >
+    if Vsp + 10 <= V-MAX /\ T < 30 .
+
+  *** Regla 3: Orden de parada segura (Vsp -> 0)
+  crl [emergency-stop-cmd] :
+    < NORMAL, Vp, Vsp, T >
+    => < NORMAL, Vp, 0, T >
+    if Vsp > 0 /\ T < 30 .
+
+  *** Regla 4: Modo de fallo por atasco del actuador
+  crl [plant-tick-stuck] :
+    < FAULT-STUCK, Vp, Vsp, T >
+    => < FAULT-STUCK, Vp, Vsp, T + 1 >
+    if T < 30 .
+endm
+
+--- Pruebas unitarias (OE3)
+rew [10] < NORMAL, 0, 50, 0 > .
+rew [12] < NORMAL, 120, 0, 0 > .
+
+search [1] < NORMAL, 0, 50, 0 > =>* < NORMAL, Vp:Nat, Vsp:Nat, T:Nat >
+  such that Vp:Nat > V-MAX .
+
+search [1] < NORMAL, 100, 0, 0 > =>1 < NORMAL, Vp':Nat, 0, 1 >
+  such that Vp':Nat < 90 .
